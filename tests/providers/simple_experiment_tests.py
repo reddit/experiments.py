@@ -1,4 +1,5 @@
 import collections
+import logging
 import os
 import time
 import unittest
@@ -6,12 +7,15 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
+import pytest
+
 from reddit_experiments.providers import parse_experiment
 from reddit_experiments.providers.simple_experiment import _generate_overrides
 from reddit_experiments.providers.simple_experiment import _generate_targeting
 from reddit_experiments.targeting.base import Targeting
 from reddit_experiments.targeting.tree_targeting import EqualNode
 from reddit_experiments.targeting.tree_targeting import OverrideNode
+from reddit_experiments.targeting.tree_targeting import UnknownTargetingOperatorError
 
 
 THIRTY_DAYS = timedelta(days=30).total_seconds()
@@ -101,6 +105,45 @@ def get_dict_override_config():
     }
 
     return override_config
+
+
+@pytest.mark.parametrize("location", ["targeting", "overrides"])
+def test_invalid_targeting_logs_context_and_preserves_fallback(caplog, location):
+    """Identify a failed tree without exposing its values or changing decisions."""
+    cfg = get_simple_config()
+    cfg["experiment"]["experiment_version"] = 7
+    invalid_targeting = {"EQUAL": {"field": "user_id", "value": "t2_do_not_log"}}
+    if location == "targeting":
+        cfg["experiment"]["targeting"] = invalid_targeting
+        expected_path = "experiment.targeting"
+    else:
+        cfg["experiment"]["overrides"] = [
+            {"variant_2": {"EQ": {"field": "user_id", "value": "t2_ok"}}},
+            {"variant_1": invalid_targeting},
+        ]
+        expected_path = "experiment.overrides[1].variant_1"
+
+    with caplog.at_level(logging.ERROR, logger="reddit_experiments.providers.simple_experiment"):
+        experiment = parse_experiment(cfg)
+
+    assert len(caplog.records) == 1
+    record = caplog.records[0]
+    message = record.getMessage()
+    assert record.levelno == logging.ERROR
+    assert "1:test_experiment (version=7)" in message
+    assert expected_path in message
+    assert "UnknownTargetingOperatorError" in message
+    assert "Unrecognized operator while constructing targeting tree: equal" in message
+    assert "Targeting evaluates false" in message
+    assert record.exc_info[0] is UnknownTargetingOperatorError
+    assert record.exc_info[2] is not None
+    assert "t2_do_not_log" not in caplog.text
+
+    if location == "targeting":
+        assert experiment.is_targeted(user_id="t2_do_not_log") is False
+    else:
+        assert experiment.get_override(user_id="t2_do_not_log") is None
+        assert experiment.get_override(user_id="t2_ok") == "variant_2"
 
 
 class TestSimpleExperiment(unittest.TestCase):
