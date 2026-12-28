@@ -30,7 +30,7 @@ variant_type_map: Dict[str, Type[VariantSet]] = {
 
 
 def _generate_overrides(
-    override_config: Optional[List[Dict[str, Any]]]
+    override_config: Optional[List[Dict[str, Any]]], *, experiment: str = "<unknown>"
 ) -> Optional[List[Dict[str, Targeting]]]:
     """Generate a dictionary of overrides.
 
@@ -60,7 +60,7 @@ def _generate_overrides(
         logger.error("Invalid override configuration. Skipping overrides.")
         return None
 
-    for override_entry in override_config:
+    for index, override_entry in enumerate(override_config):
         if not isinstance(override_entry, dict) or len(override_entry) > 1:
             logger.error(
                 "Invalid override configuration. Not applying override. "
@@ -70,13 +70,22 @@ def _generate_overrides(
             continue
 
         for treatment, targeting_tree_cfg in override_entry.items():
-            targeting_tree = _generate_targeting(targeting_tree_cfg)
+            targeting_tree = _generate_targeting(
+                targeting_tree_cfg,
+                experiment=experiment,
+                targeting_path=f"experiment.overrides[{index}].{treatment}",
+            )
             override_list.append({treatment: targeting_tree})
 
     return override_list
 
 
-def _generate_targeting(targeting_config: Optional[Dict[str, Any]]) -> Targeting:
+def _generate_targeting(
+    targeting_config: Optional[Dict[str, Any]],
+    *,
+    experiment: str = "<unknown>",
+    targeting_path: str = "experiment.targeting",
+) -> Targeting:
     """Generate the targeting tree for this experiment.
 
     If no config is provided, then assume we want to target all. If an invalid
@@ -87,8 +96,15 @@ def _generate_targeting(targeting_config: Optional[Dict[str, Any]]) -> Targeting
 
     try:
         return create_targeting_tree(targeting_config)
-    except Exception:
-        logger.error("Unable to create targeting tree. No targeting applied.")
+    except Exception as error:
+        logger.exception(
+            "Unable to create targeting tree for experiment %s at %s: %s: %s. "
+            "Targeting evaluates false.",
+            experiment,
+            targeting_path,
+            type(error).__name__,
+            error,
+        )
         return create_targeting_tree({"OVERRIDE": False})
 
 
@@ -213,11 +229,12 @@ class SimpleExperiment(Experiment):
 
         bucket_seed = config.get("bucket_seed")
 
+        experiment_description = f"{id}:{name} (version={version})"
         targeting_config: Optional[Dict[str, Any]] = config.get("targeting")
-        targeting = _generate_targeting(targeting_config)
+        targeting = _generate_targeting(targeting_config, experiment=experiment_description)
 
         override_config: Optional[List[Dict[str, Any]]] = config.get("overrides")
-        overrides = _generate_overrides(override_config)
+        overrides = _generate_overrides(override_config, experiment=experiment_description)
 
         return cls(
             id=id,
